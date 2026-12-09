@@ -2438,8 +2438,13 @@ async function initApp() {
 // Start App
 initApp();
 
-// Export Pending Designs to Excel
-window.exportPendingToExcel = function () {
+/**
+ * Build and download a Pending Designs Excel workbook.
+ * @param {Object} options
+ * @param {boolean} options.onlyPendingLinks - When true, the Links sheet includes only pending platforms.
+ * @param {string} options.filePrefix - Output filename prefix before category suffix.
+ */
+function exportPendingWorkbook({ onlyPendingLinks = false, filePrefix = 'Pending_Designs' } = {}) {
   if (typeof XLSX === 'undefined') {
     alert("Excel library is still loading or failed to load. Please try again in a moment.");
     return;
@@ -2451,7 +2456,7 @@ window.exportPendingToExcel = function () {
 
   const pending = designs.filter(d => {
     if (!d.platforms) return false;
-    const matchesSearch = d.sku.toLowerCase().includes(pendingTerm) || d.description.toLowerCase().includes(pendingTerm);
+    const matchesSearch = (d.sku || '').toLowerCase().includes(pendingTerm) || (d.description || '').toLowerCase().includes(pendingTerm);
     if (!matchesSearch) return false;
 
     return d.platforms.some(p => {
@@ -2503,7 +2508,7 @@ window.exportPendingToExcel = function () {
   pending.forEach(d => {
     categoryPlats.forEach(platName => {
       const matched = (d.platforms || []).find(p => p.name.toLowerCase() === platName.toLowerCase());
-      if (matched) {
+      if (matched && (!onlyPendingLinks || matched.status === 'pending')) {
         let linkVal = '';
         if (matched.note && String(matched.note).trim() !== '') {
           linkVal = String(matched.note).trim();
@@ -2547,8 +2552,20 @@ window.exportPendingToExcel = function () {
   ws2['!cols'] = [{ wch: 22 }, { wch: 18 }, { wch: 60 }];
   XLSX.utils.book_append_sheet(wb, ws2, "Links");
 
-  const filename = category === 'all' ? "Pending_Designs.xlsx" : `Pending_Designs_${category.charAt(0).toUpperCase() + category.slice(1)}.xlsx`;
+  const filename = category === 'all'
+    ? `${filePrefix}.xlsx`
+    : `${filePrefix}_${category.charAt(0).toUpperCase() + category.slice(1)}.xlsx`;
   XLSX.writeFile(wb, filename);
+}
+
+// Export Pending Designs to Excel (keeps existing Export Excel behavior)
+window.exportPendingToExcel = function () {
+  exportPendingWorkbook({ onlyPendingLinks: false, filePrefix: 'Pending_Designs' });
+};
+
+// Export Only Pending Platforms to Excel (both Prices and Links sheets contain only pending items)
+window.exportOnlyPendingToExcel = function () {
+  exportPendingWorkbook({ onlyPendingLinks: true, filePrefix: 'Pending_Only_Designs' });
 };
 
 // Export Completed Designs to Excel
