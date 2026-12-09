@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Design Management</title>
+  <link rel="stylesheet" href="./style.css?v=2026-10-26_live">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
@@ -15,7 +16,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-storage-compat.js"></script>
   <!-- SheetJS for Excel export -->
   <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
-  <link rel="stylesheet" href="./style.css?v=2026-10-26_live">
 </head>
 <body>
 
@@ -223,12 +223,15 @@
           <h2 class="section-title" style="margin-bottom: 0;">
              <i data-lucide="shirt" style="color: var(--accent-primary);"></i> Designs (Pending)
           </h2>
-          <div style="display: flex; gap: 0.5rem; align-items: center;">
+          <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
             <button class="btn btn-primary" onclick="openExcelUploadModal()" style="background-color: #0284c7; color: white;">
               <i data-lucide="upload"></i> Upload Excel
             </button>
             <button class="btn btn-primary" onclick="exportPendingToExcel()" style="background-color: #10b981; color: white;">
               <i data-lucide="download"></i> Export Excel
+            </button>
+            <button class="btn btn-primary" onclick="exportOnlyPendingToExcel()" style="background-color: #d97706; color: white;">
+              <i data-lucide="download"></i> Export Pending Excel
             </button>
           </div>
         </div>
