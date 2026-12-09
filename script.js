@@ -2442,9 +2442,10 @@ initApp();
  * Build and download a Pending Designs Excel workbook.
  * @param {Object} options
  * @param {boolean} options.onlyPendingLinks - When true, the Links sheet includes only pending platforms.
+ * @param {boolean} options.showPendingLabel - When true, pending platform cells display "PENDING" instead of price.
  * @param {string} options.filePrefix - Output filename prefix before category suffix.
  */
-function exportPendingWorkbook({ onlyPendingLinks = false, filePrefix = 'Pending_Designs' } = {}) {
+function exportPendingWorkbook({ onlyPendingLinks = false, showPendingLabel = false, filePrefix = 'Pending_Designs' } = {}) {
   if (typeof XLSX === 'undefined') {
     alert("Excel library is still loading or failed to load. Please try again in a moment.");
     return;
@@ -2488,14 +2489,18 @@ function exportPendingWorkbook({ onlyPendingLinks = false, filePrefix = 'Pending
     categoryPlats.forEach(platName => {
       const matched = (d.platforms || []).find(p => p.name.toLowerCase() === platName.toLowerCase());
       if (matched && matched.status === 'pending') {
-        let cleanPrice = parseFloat(matched.price);
-        if (isNaN(cleanPrice) || cleanPrice <= 0) {
-          cleanPrice = parseFloat(d.price);
+        if (showPendingLabel) {
+          row[platName] = "PENDING";
+        } else {
+          let cleanPrice = parseFloat(matched.price);
           if (isNaN(cleanPrice) || cleanPrice <= 0) {
-            cleanPrice = 1;
+            cleanPrice = parseFloat(d.price);
+            if (isNaN(cleanPrice) || cleanPrice <= 0) {
+              cleanPrice = 1;
+            }
           }
+          row[platName] = cleanPrice;
         }
-        row[platName] = cleanPrice;
       } else {
         row[platName] = "-";
       }
@@ -2563,9 +2568,9 @@ window.exportPendingToExcel = function () {
   exportPendingWorkbook({ onlyPendingLinks: false, filePrefix: 'Pending_Designs' });
 };
 
-// Export Only Pending Platforms to Excel (both Prices and Links sheets contain only pending items)
+// Export Only Pending Platforms to Excel (shows "PENDING" instead of price, and Links sheet contains only pending items)
 window.exportOnlyPendingToExcel = function () {
-  exportPendingWorkbook({ onlyPendingLinks: true, filePrefix: 'Pending_Only_Designs' });
+  exportPendingWorkbook({ onlyPendingLinks: true, showPendingLabel: true, filePrefix: 'Pending_Only_Designs' });
 };
 
 // Export Completed Designs to Excel
