@@ -79,6 +79,9 @@ function sanitizeDesignPlatforms(design) {
     if (typeof p === 'string') {
       return { name: p, status: 'pending', note: '', price: '1' };
     }
+    if (p && typeof p === 'object' && p.note && String(p.note).trim().toUpperCase() === 'PENDING') {
+      p.note = '';
+    }
     return p;
   }).filter(p => p && p.name);
 
@@ -936,6 +939,18 @@ searchCompleted.addEventListener('input', renderGrids);
 if (searchStockOut) searchStockOut.addEventListener('input', renderGrids);
 if (searchStockIn) searchStockIn.addEventListener('input', renderGrids);
 
+function stripUndefined(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+// Save a single modified design to localforage and Firebase immediately
+function saveSingleDesign(design) {
+  localforage.setItem('designStudioData', designs).catch(err => console.error("LocalForage saveSingleDesign error:", err));
+  if (isFirebaseConnected && design && design.id) {
+    fbDb.ref(`designs/${design.id}`).set(stripUndefined(design)).catch(err => console.error("Firebase single design sync failed:", err));
+  }
+}
+
 // Save to localforage (IndexedDB) and Firebase asynchronously in background
 function saveData() {
   localforage.setItem('designStudioData', designs).catch(err => console.error("LocalForage saveData error:", err));
@@ -949,7 +964,7 @@ function saveData() {
     fbDb.ref('deletedPlatforms').set(deletedPlatforms).catch(err => console.error("Firebase deletedPlatforms sync failed:", err));
     const dbObject = {};
     designs.forEach(d => {
-      dbObject[d.id] = d;
+      dbObject[d.id] = stripUndefined(d);
     });
     fbDb.ref('designs').set(dbObject).catch(err => console.error("Firebase designs sync failed:", err));
   }
@@ -1490,19 +1505,28 @@ window.openPlatformDetails = function (id) {
   const vendorPlats = filteredPlatforms.filter(p => getPlatformCategory(p.name) === 'vendor');
   const shopPlats = filteredPlatforms.filter(p => getPlatformCategory(p.name) === 'shop');
 
+function escapeHtmlAttr(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
   const renderPlatCard = (p) => `
     <div style="background: #f8fafc; padding: 1rem; border-radius: 8px; border: 1px solid var(--border-color); margin-bottom: 0.75rem;">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
         <span style="font-weight: 800; font-size: 1.1rem; color: ${p.status === 'completed' ? '#10b981' : 'var(--text-color)'};">
-          ${p.name}
+          ${escapeHtmlAttr(p.name)}
         </span>
         <div style="display: flex; align-items: center; gap: 0.75rem;">
           <label class="checkbox-wrapper" style="margin-bottom: 0;">
-            <input type="checkbox" ${p.status === 'completed' ? 'checked' : ''} onchange="togglePlatformStatus('${design.id}', '${p.name}', this.checked)" />
+            <input type="checkbox" ${p.status === 'completed' ? 'checked' : ''} data-design-id="${escapeHtmlAttr(design.id)}" data-platform-name="${escapeHtmlAttr(p.name)}" onchange="togglePlatformStatus(this.dataset.designId, this.dataset.platformName, this.checked)" />
             <span class="checkbox-text">Completed</span>
           </label>
           ${isPlatformUser ? '' : `
-            <button class="btn" style="padding: 0.3rem 0.5rem; background: #fee2e2; color: #ef4444; border: 1px solid #fca5a5; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center;" onclick="removePlatformFromDesign('${design.id}', '${p.name}')" title="Remove Platform from Design">
+            <button class="btn" style="padding: 0.3rem 0.5rem; background: #fee2e2; color: #ef4444; border: 1px solid #fca5a5; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center;" data-design-id="${escapeHtmlAttr(design.id)}" data-platform-name="${escapeHtmlAttr(p.name)}" onclick="removePlatformFromDesign(this.dataset.designId, this.dataset.platformName)" title="Remove Platform from Design">
               <i data-lucide="trash-2" style="width: 14px; height: 14px;"></i>
             </button>
           `}
@@ -1511,10 +1535,10 @@ window.openPlatformDetails = function (id) {
       
       <div style="display: flex; gap: 1rem; align-items: center; margin-bottom: 0.75rem;">
         <div style="font-weight: 600; font-size: 0.9rem; color: var(--text-muted);">Price (₹)</div>
-        <input type="number" class="material-input" value="${p.price || ''}" onchange="updatePlatformPrice('${design.id}', '${p.name}', this.value)" style="margin-bottom: 0; padding: 0.4rem; font-size: 0.9rem; width: 100px; background: white;" ${isPlatformUser ? 'disabled' : ''} />
+        <input type="number" class="material-input" value="${escapeHtmlAttr(p.price || '')}" data-design-id="${escapeHtmlAttr(design.id)}" data-platform-name="${escapeHtmlAttr(p.name)}" onchange="updatePlatformPrice(this.dataset.designId, this.dataset.platformName, this.value)" style="margin-bottom: 0; padding: 0.4rem; font-size: 0.9rem; width: 100px; background: white;" ${isPlatformUser ? 'disabled' : ''} />
       </div>
 
-      <input type="text" class="material-input" placeholder="Add a note or link..." value="${p.note || ''}" onchange="updatePlatformNote('${design.id}', '${p.name}', this.value)" style="margin-bottom: 0; background: white;" />
+      <input type="text" class="material-input platform-note-input" placeholder="Add a note or link..." value="${escapeHtmlAttr(p.note || '')}" data-design-id="${escapeHtmlAttr(design.id)}" data-platform-name="${escapeHtmlAttr(p.name)}" oninput="handlePlatformNoteInput(this)" onchange="handlePlatformNoteCommit(this)" style="margin-bottom: 0; background: white;" />
     </div>
   `;
 
@@ -1593,7 +1617,19 @@ window.openPlatformDetails = function (id) {
   lucide.createIcons();
 }
 
+let noteSaveTimers = {};
+
+function flushPendingNoteSaves() {
+  Object.keys(noteSaveTimers).forEach(key => {
+    clearTimeout(noteSaveTimers[key].timer);
+    const design = designs.find(d => String(d.id) === String(noteSaveTimers[key].designId));
+    if (design) saveSingleDesign(design);
+    delete noteSaveTimers[key];
+  });
+}
+
 window.closePlatformDetailsModal = function () {
+  flushPendingNoteSaves();
   platformDetailsModal.classList.remove('active');
 }
 
@@ -1631,31 +1667,70 @@ window.setDesignStockStatus = async function (status) {
 }
 
 window.togglePlatformStatus = function (designId, platformName, isCompleted) {
+  flushPendingNoteSaves();
   const design = designs.find(d => String(d.id) === String(designId));
   if (!design) return;
   const p = design.platforms.find(pl => pl.name === platformName);
   if (p) p.status = isCompleted ? 'completed' : 'pending';
-  saveData();
+  saveSingleDesign(design);
   renderGrids();
 
   // Re-render the details list to update colors while the modal is open
   openPlatformDetails(designId);
 }
 
-window.updatePlatformNote = function (designId, platformName, noteValue) {
+function savePlatformNoteValue(designId, platformName, noteValue) {
   const design = designs.find(d => String(d.id) === String(designId));
   if (!design) return;
   const p = design.platforms.find(pl => pl.name === platformName);
   if (p) p.note = noteValue;
-  saveData();
+  saveSingleDesign(design);
 }
 
+window.handlePlatformNoteInput = function (inputEl) {
+  if (!inputEl) return;
+  const designId = inputEl.dataset.designId;
+  const platformName = inputEl.dataset.platformName;
+  const noteValue = inputEl.value;
+  const design = designs.find(d => String(d.id) === String(designId));
+  if (!design) return;
+  const p = design.platforms.find(pl => pl.name === platformName);
+  if (p) p.note = noteValue;
+
+  const timerKey = `${designId}__${platformName}`;
+  if (noteSaveTimers[timerKey]) {
+    clearTimeout(noteSaveTimers[timerKey].timer);
+  }
+  noteSaveTimers[timerKey] = {
+    designId,
+    timer: setTimeout(() => {
+      delete noteSaveTimers[timerKey];
+      saveSingleDesign(design);
+    }, 300)
+  };
+}
+
+window.handlePlatformNoteCommit = function (inputEl) {
+  if (!inputEl) return;
+  const designId = inputEl.dataset.designId;
+  const platformName = inputEl.dataset.platformName;
+  const timerKey = `${designId}__${platformName}`;
+  if (noteSaveTimers[timerKey]) {
+    clearTimeout(noteSaveTimers[timerKey].timer);
+    delete noteSaveTimers[timerKey];
+  }
+  savePlatformNoteValue(designId, platformName, inputEl.value);
+}
+
+window.updatePlatformNote = savePlatformNoteValue;
+
 window.updatePlatformPrice = function (designId, platformName, priceValue) {
+  flushPendingNoteSaves();
   const design = designs.find(d => String(d.id) === String(designId));
   if (!design) return;
   const p = design.platforms.find(pl => pl.name === platformName);
   if (p) p.price = priceValue;
-  saveData();
+  saveSingleDesign(design);
   renderGrids();
 }
 
@@ -2874,6 +2949,13 @@ function isHeaderOrPlaceholderSku(sku) {
   return placeholders.includes(s);
 }
 
+// Helper to test if a cell value is an empty/status placeholder rather than a real link
+function isPlaceholderCellValue(val) {
+  if (val === undefined || val === null) return true;
+  const v = String(val).replace(/\u00A0/g, ' ').trim().toLowerCase();
+  return !v || v === '-' || v === '--' || v === '---' || v === 'n/a' || v === 'na' || v === 'null' || v === 'none' || v === 'pending' || v === 'no links available';
+}
+
 // Helper to test if a string is a link/URL
 function isLinkValue(val) {
   if (!val || typeof val !== 'string') return false;
@@ -3203,8 +3285,10 @@ function processExcelWorkbook(workbook) {
 
         const entry = getOrInitEntry(sku, platform);
         if (entry) {
-          if (rawLink && rawLink !== '-' && rawLink.toLowerCase() !== 'no links available') {
+          if (!isPlaceholderCellValue(rawLink)) {
             entry.link = rawLink;
+          } else if (rawLink && rawLink.toLowerCase() === 'pending' && !entry.status) {
+            entry.status = 'pending';
           }
           if (numPrice) {
             entry.price = numPrice;
@@ -3224,10 +3308,12 @@ function processExcelWorkbook(workbook) {
 
           if (header === linkKey) {
             // Dedicated single link column without platform column -> apply to default platform
-            const entry = getOrInitEntry(sku, defaultPlatform);
-            if (entry) {
-              entry.link = val;
-              rowHasValidData = true;
+            if (!isPlaceholderCellValue(val)) {
+              const entry = getOrInitEntry(sku, defaultPlatform);
+              if (entry) {
+                entry.link = val;
+                rowHasValidData = true;
+              }
             }
           } else {
             // Column header is likely a platform name (e.g., "vender", "Amazon Link", "website", "shop")
@@ -3236,14 +3322,24 @@ function processExcelWorkbook(workbook) {
               const entry = getOrInitEntry(sku, platName);
               if (entry) {
                 rowHasValidData = true;
-                if (isLinkValue(val) || header.toLowerCase().includes('link') || header.toLowerCase().includes('url') || header.toLowerCase().includes('note')) {
+                if (isPlaceholderCellValue(val)) {
+                  const statVal = parseStatusValue(val);
+                  if (statVal && !entry.status) {
+                    entry.status = statVal;
+                  }
+                } else if (isLinkValue(val) || header.toLowerCase().includes('link') || header.toLowerCase().includes('url') || header.toLowerCase().includes('note')) {
                   entry.link = val;
                 } else {
                   const numPrice = extractPrice(val);
                   if (numPrice) {
                     entry.price = numPrice;
                   } else {
-                    entry.link = val;
+                    const statVal = parseStatusValue(val);
+                    if (statVal) {
+                      if (!entry.status) entry.status = statVal;
+                    } else {
+                      entry.link = val;
+                    }
                   }
                 }
               }
@@ -3435,8 +3531,10 @@ window.executeExcelImport = async function () {
             changed = true;
           }
 
+          const hasRealLink = entry.link && !isPlaceholderCellValue(entry.link);
+
           // Update link / note if present
-          if (entry.link && entry.link.trim() !== '') {
+          if (hasRealLink) {
             targetPlat.note = entry.link.trim();
             updatedLinksCount++;
             changed = true;
@@ -3453,8 +3551,8 @@ window.executeExcelImport = async function () {
             changed = true;
           }
 
-          // Explicit status override if present in excel
-          if (entry.status && (entry.status === 'completed' || entry.status === 'pending')) {
+          // Explicit status override if present in excel (do not revert markCompleted when a real link was imported)
+          if (entry.status && (entry.status === 'completed' || entry.status === 'pending') && !(hasRealLink && markCompleted)) {
             targetPlat.status = entry.status;
             changed = true;
           }
@@ -3475,20 +3573,20 @@ window.executeExcelImport = async function () {
             const ePlat = resolvePlatformName(e.platform);
             return ePlat.toLowerCase() === pName.toLowerCase() || normalizeKeyStr(ePlat) === normalizeKeyStr(pName);
           });
-          const hasLink = matchedEntry && matchedEntry.link && matchedEntry.link.trim() !== '';
+          const hasLink = !!(matchedEntry && matchedEntry.link && !isPlaceholderCellValue(matchedEntry.link));
           const explicitStatus = matchedEntry ? matchedEntry.status : '';
 
           let status = 'pending';
-          if (explicitStatus) {
-            status = explicitStatus;
-          } else if (hasLink && markCompleted) {
+          if (hasLink && markCompleted) {
             status = 'completed';
+          } else if (explicitStatus) {
+            status = explicitStatus;
           }
 
           return {
             name: pName,
             status: status,
-            note: matchedEntry ? (matchedEntry.link || '') : '',
+            note: hasLink ? matchedEntry.link.trim() : '',
             price: matchedEntry ? (matchedEntry.price || '1') : '1'
           };
         });
@@ -3497,18 +3595,18 @@ window.executeExcelImport = async function () {
         entries.forEach(entry => {
           const resolved = resolvePlatformName(entry.platform);
           if (!designPlatforms.some(p => p.name.toLowerCase() === resolved.toLowerCase() || normalizeKeyStr(p.name) === normalizeKeyStr(resolved))) {
-            const hasLink = entry.link && entry.link.trim() !== '';
+            const hasLink = !!(entry.link && !isPlaceholderCellValue(entry.link));
             let status = 'pending';
-            if (entry.status) {
-              status = entry.status;
-            } else if (hasLink && markCompleted) {
+            if (hasLink && markCompleted) {
               status = 'completed';
+            } else if (entry.status) {
+              status = entry.status;
             }
 
             designPlatforms.push({
               name: resolved,
               status: status,
-              note: entry.link || '',
+              note: hasLink ? entry.link.trim() : '',
               price: entry.price || '1'
             });
           }
