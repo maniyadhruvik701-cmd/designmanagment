@@ -185,94 +185,175 @@ async function uploadImageToStorage(base64Str, filename) {
 }
 
 let areListenersSetup = false;
+let isInitialFirebaseSyncDone = false;
+const unsyncedDesignIds = new Set();
+
+function applyRemoteDeletedPlatforms(remoteDeleted) {
+  if (remoteDeleted && Array.isArray(remoteDeleted)) {
+    remoteDeleted.forEach(dp => {
+      if (!deletedPlatforms.some(x => x.toLowerCase() === String(dp).toLowerCase())) {
+        deletedPlatforms.push(dp);
+      }
+    });
+  }
+  localforage.setItem('designStudioDeletedPlatforms', deletedPlatforms);
+}
+
+function applyRemotePlatformsData(platData) {
+  if (platData && platData.list && Array.isArray(platData.list) && platData.list.length > 0) {
+    platforms = platData.list;
+    if (platData.categories) {
+      platformCategories = platData.categories;
+    }
+  }
+
+  // Never keep deleted platforms
+  platforms = platforms.filter(p => !deletedPlatforms.some(dp => dp.toLowerCase() === p.toLowerCase()));
+
+  // Guarantee default portal platforms exist in platforms array ONLY IF NOT DELETED
+  PORTAL_PLATFORM_LIST.forEach(p => {
+    const isDeleted = deletedPlatforms.some(dp => dp.toLowerCase() === p.toLowerCase());
+    if (!isDeleted && !platforms.some(pl => pl.toUpperCase() === p.toUpperCase())) {
+      platforms.push(p);
+    }
+  });
+
+  // Guarantee default shop platforms exist in platforms array ONLY IF NOT DELETED
+  SHOP_PLATFORM_LIST.forEach(p => {
+    const isDeleted = deletedPlatforms.some(dp => dp.toLowerCase() === p.toLowerCase());
+    if (!isDeleted && !platforms.some(pl => pl.toUpperCase() === p.toUpperCase())) {
+      platforms.push(p);
+    }
+  });
+
+  localforage.setItem('designStudioPlatforms', platforms);
+  localforage.setItem('designStudioPlatformCategories', platformCategories);
+}
+
+function applyRemoteDesigns(data) {
+  // Preserve any locally edited notes currently waiting on debounce timers
+  const pendingLocalNotes = new Map();
+  Object.keys(noteSaveTimers).forEach(key => {
+    const entry = noteSaveTimers[key];
+    const localDesign = designs.find(d => String(d.id) === String(entry.designId));
+    const localPlat = localDesign?.platforms?.find(p => `${entry.designId}__${p.name}` === key);
+    if (localPlat) {
+      pendingLocalNotes.set(key, localPlat.note);
+    }
+  });
+
+  // Preserve any offline-created/edited designs not yet pushed to Firebase
+  const localUnsynced = designs.filter(d => unsyncedDesignIds.has(String(d.id)));
+
+  if (data) {
+    const rawList = Object.keys(data).map(key => {
+      const item = data[key];
+      item.id = String(item.id || key);
+      return item;
+    });
+    designs = sanitizeDesigns(rawList);
+    // Clean deleted platforms from loaded designs and restore active unsaved notes
+    designs.forEach(d => {
+      if (d.platforms && Array.isArray(d.platforms)) {
+        d.platforms = d.platforms.filter(p => p && p.name && !deletedPlatforms.some(dp => dp.toLowerCase() === p.name.toLowerCase()));
+        d.platforms.forEach(p => {
+          const timerKey = `${d.id}__${p.name}`;
+          if (pendingLocalNotes.has(timerKey)) {
+            p.note = pendingLocalNotes.get(timerKey);
+          }
+        });
+      }
+    });
+  } else {
+    designs = [];
+  }
+
+  // Merge any unsynced local designs so they are never lost before push completes
+  localUnsynced.forEach(localDesign => {
+    const idx = designs.findIndex(d => String(d.id) === String(localDesign.id));
+    if (idx > -1) {
+      designs[idx] = localDesign;
+    } else {
+      designs.push(localDesign);
+    }
+  });
+
+  localforage.setItem('designStudioData', designs);
+}
 
 // Setup Realtime Database listeners
 function setupFirebaseListeners() {
   if (areListenersSetup) return;
   areListenersSetup = true;
 
-  // DESIGNS, PLATFORMS & DELETED: Load ONCE together safely to prevent race condition.
+  // DESIGNS, PLATFORMS & DELETED: Initial load together safely, then attach real-time listeners.
   Promise.all([
     fbDb.ref('platformsData').once('value'),
     fbDb.ref('designs').once('value'),
     fbDb.ref('deletedPlatforms').once('value')
-  ]).then(([platformsSnap, designsSnap, deletedSnap]) => {
+  ]).then(async ([platformsSnap, designsSnap, deletedSnap]) => {
     // 1. Process deletedPlatforms first
-    const remoteDeleted = deletedSnap ? deletedSnap.val() : null;
-    if (remoteDeleted && Array.isArray(remoteDeleted)) {
-      remoteDeleted.forEach(dp => {
-        if (!deletedPlatforms.some(x => x.toLowerCase() === String(dp).toLowerCase())) {
-          deletedPlatforms.push(dp);
-        }
-      });
-    }
-    localforage.setItem('designStudioDeletedPlatforms', deletedPlatforms);
+    applyRemoteDeletedPlatforms(deletedSnap ? deletedSnap.val() : null);
 
     // 2. Process platforms
-    const platData = platformsSnap.val();
-    if (platData && platData.list && Array.isArray(platData.list) && platData.list.length > 0) {
-      platforms = platData.list;
-      if (platData.categories) {
-        platformCategories = platData.categories;
-      }
-    }
+    applyRemotePlatformsData(platformsSnap ? platformsSnap.val() : null);
 
-    // Never keep deleted platforms
-    platforms = platforms.filter(p => !deletedPlatforms.some(dp => dp.toLowerCase() === p.toLowerCase()));
-
-    // Guarantee default portal platforms exist in platforms array ONLY IF NOT DELETED
-    PORTAL_PLATFORM_LIST.forEach(p => {
-      const isDeleted = deletedPlatforms.some(dp => dp.toLowerCase() === p.toLowerCase());
-      if (!isDeleted && !platforms.some(pl => pl.toUpperCase() === p.toUpperCase())) {
-        platforms.push(p);
-      }
-    });
-
-    // Guarantee default shop platforms exist in platforms array ONLY IF NOT DELETED
-    SHOP_PLATFORM_LIST.forEach(p => {
-      const isDeleted = deletedPlatforms.some(dp => dp.toLowerCase() === p.toLowerCase());
-      if (!isDeleted && !platforms.some(pl => pl.toUpperCase() === p.toUpperCase())) {
-        platforms.push(p);
-      }
-    });
-
-    localforage.setItem('designStudioPlatforms', platforms);
-    localforage.setItem('designStudioPlatformCategories', platformCategories);
-
-    // 3. Process designs
+    // 3. Process designs (and push local designs if Firebase is empty or offline edits exist)
     const data = designsSnap.val();
     if (data) {
-      const rawList = Object.keys(data).map(key => {
-        const item = data[key];
-        item.id = String(item.id || key);
-        return item;
-      });
-      designs = sanitizeDesigns(rawList);
-      // Clean deleted platforms from loaded designs
+      applyRemoteDesigns(data);
+    } else if (designs && designs.length > 0) {
+      const dbObject = {};
       designs.forEach(d => {
-        if (d.platforms && Array.isArray(d.platforms)) {
-          d.platforms = d.platforms.filter(p => p && p.name && !deletedPlatforms.some(dp => dp.toLowerCase() === p.name.toLowerCase()));
-        }
+        sanitizeDesignPlatforms(d);
+        dbObject[d.id] = stripUndefined(d);
       });
-      localforage.setItem('designStudioData', designs);
+      await fbDb.ref('designs').set(dbObject).catch(err => console.error("Firebase designs init write failed:", err));
     } else {
-      if (designs && designs.length > 0) {
-        const dbObject = {};
-        designs.forEach(d => {
-          sanitizeDesignPlatforms(d);
-          dbObject[d.id] = d;
-        });
-        fbDb.ref('designs').set(dbObject).catch(err => console.error("Firebase designs init write failed:", err));
-      } else {
-        designs = [];
-        localforage.setItem('designStudioData', designs);
+      designs = [];
+      localforage.setItem('designStudioData', designs);
+    }
+
+    // Flush any designs created/edited before Firebase auth finished
+    if (unsyncedDesignIds.size > 0) {
+      const idsToFlush = Array.from(unsyncedDesignIds);
+      for (const id of idsToFlush) {
+        const localDesign = designs.find(d => String(d.id) === String(id));
+        if (localDesign) {
+          await saveSingleDesign(localDesign);
+        } else {
+          unsyncedDesignIds.delete(id);
+        }
       }
     }
+
+    isInitialFirebaseSyncDone = true;
 
     renderGrids();
     renderPlatformManager();
     renderPlatformSelect();
     renderUsersManager();
+
+    // 4. Real-time listeners so designs/platforms added by one user appear immediately for all users
+    fbDb.ref('deletedPlatforms').on('value', snapshot => {
+      applyRemoteDeletedPlatforms(snapshot.val());
+      applyRemotePlatformsData({ list: platforms, categories: platformCategories });
+      renderPlatformManager();
+      renderPlatformSelect();
+      renderGrids();
+    });
+
+    fbDb.ref('platformsData').on('value', snapshot => {
+      applyRemotePlatformsData(snapshot.val());
+      renderPlatformManager();
+      renderPlatformSelect();
+      renderGrids();
+    });
+
+    fbDb.ref('designs').on('value', snapshot => {
+      applyRemoteDesigns(snapshot.val());
+      renderGrids();
+    });
   }).catch(err => console.error("Firebase load error:", err));
 
   // USERS: Real-time listener (needed so permission changes reflect on all devices)
@@ -827,7 +908,7 @@ addDesignForm.addEventListener('submit', async (e) => {
             designs[designIndex].photo = currentPhotoBase64;
           }
         }
-        await saveData();
+        await saveSingleDesign(designs[designIndex]);
         renderGrids();
         closeAddModal();
       }
@@ -857,7 +938,7 @@ addDesignForm.addEventListener('submit', async (e) => {
       };
     });
 
-    const designId = Date.now().toString();
+    const designId = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     let photoUrl = '';
     if (currentPhotoBase64 && currentPhotoBase64.startsWith('data:image')) {
       photoUrl = await uploadImageToStorage(currentPhotoBase64, `${designId}.jpg`);
@@ -874,7 +955,7 @@ addDesignForm.addEventListener('submit', async (e) => {
     };
 
     designs.push(newDesign);
-    await saveData();
+    await saveSingleDesign(newDesign);
     renderGrids();
 
     // Reset Form
@@ -945,10 +1026,23 @@ function stripUndefined(obj) {
 
 // Save a single modified design to localforage and Firebase immediately
 function saveSingleDesign(design) {
-  localforage.setItem('designStudioData', designs).catch(err => console.error("LocalForage saveSingleDesign error:", err));
-  if (isFirebaseConnected && design && design.id) {
-    fbDb.ref(`designs/${design.id}`).set(stripUndefined(design)).catch(err => console.error("Firebase single design sync failed:", err));
+  const tasks = [
+    localforage.setItem('designStudioData', designs).catch(err => console.error("LocalForage saveSingleDesign error:", err))
+  ];
+  if (design && design.id) {
+    if (isFirebaseConnected) {
+      unsyncedDesignIds.delete(String(design.id));
+      tasks.push(
+        fbDb.ref(`designs/${design.id}`).set(stripUndefined(design)).catch(err => {
+          console.error("Firebase single design sync failed:", err);
+          unsyncedDesignIds.add(String(design.id));
+        })
+      );
+    } else {
+      unsyncedDesignIds.add(String(design.id));
+    }
   }
+  return Promise.all(tasks);
 }
 
 // Save to localforage (IndexedDB) and Firebase asynchronously in background
@@ -966,7 +1060,9 @@ function saveData() {
     designs.forEach(d => {
       dbObject[d.id] = stripUndefined(d);
     });
-    fbDb.ref('designs').set(dbObject).catch(err => console.error("Firebase designs sync failed:", err));
+    if (Object.keys(dbObject).length > 0) {
+      fbDb.ref('designs').update(dbObject).catch(err => console.error("Firebase designs sync failed:", err));
+    }
   }
 }
 
@@ -1335,13 +1431,14 @@ window.deleteDesignItem = function (id) {
   if (currentUser && currentUser.role === 'platform') return;
   if (confirm("Are you sure you want to delete this design?")) {
     designs = designs.filter(d => String(d.id) !== String(id));
+    unsyncedDesignIds.delete(String(id));
     // Render UI instantly
     renderGrids();
-    // Delete from Firebase directly & save in background
+    localforage.setItem('designStudioData', designs).catch(err => console.error("LocalForage delete design error:", err));
+    // Delete from Firebase directly without overwriting other users' designs
     if (isFirebaseConnected) {
       fbDb.ref(`designs/${id}`).remove().catch(err => console.error("Firebase delete design error:", err));
     }
-    saveData();
   }
 }
 
@@ -1446,7 +1543,7 @@ window.removePlatformFromDesign = async function (designId, platformName) {
     if (design) {
       sanitizeDesignPlatforms(design);
       design.platforms = design.platforms.filter(p => p.name !== platformName);
-      await saveData();
+      await saveSingleDesign(design);
       renderGrids();
       openPlatformDetails(designId);
     }
@@ -1477,7 +1574,7 @@ window.addPlatformToDesign = async function (designId) {
         note: '',
         price: priceVal
       });
-      await saveData();
+      await saveSingleDesign(design);
       renderGrids();
       openPlatformDetails(designId);
     }
@@ -1660,7 +1757,7 @@ window.setDesignStockStatus = async function (status) {
     } else {
       design.stockStatus = status;
     }
-    await saveData();
+    await saveSingleDesign(design);
     renderGrids();
   }
   closeStockStatusModal();
